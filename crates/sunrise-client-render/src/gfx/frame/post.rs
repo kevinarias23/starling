@@ -122,12 +122,27 @@ impl Renderer {
         } = args;
 
         let mut fg_made = false;
+        let mut drew_pack = false;
         // Sunrise's HDR as served to the pack whose post passes draw this frame; `None` when none
         // draws (no pack, or no scaled target to run it on: the world without its passes).
         let mut drawn_pack_hdr = None;
         // Read while the pack is in `self.pack_post`, which the pass below takes out: as
         // `follow_arena_layout` read it at the start of the frame.
         let pack_reads_pages = self.pack_reads_pages();
+        // When FSR 3.1 frame generation is active alongside a shader pack (`pack_post` or
+        // `native_post`), route the pack's final screen-size picture into `frame_gen`'s world
+        // texture so optical flow and interpolation run on the shaded frame.
+        let fg_pack_world = (fg_frames.is_some()
+            && scaled.is_some()
+            && (pack_post || native_post))
+            .then(|| {
+                self.frame_gen.world(
+                    &self.device,
+                    &self.world_post,
+                    &self.config,
+                    self.output.frame.format,
+                )
+            });
 
         if let Some((color, depth)) = &scaled
             && pack_post
@@ -309,13 +324,14 @@ impl Renderer {
             // Below the screen's size `final` works at the world's size too (a program reading
             // the buffers by pixel lines up), and the picture goes up sharper than a stretch.
             let upscale = self.world_post.upscales_pack();
+            let pack_target = fg_pack_world.as_ref().unwrap_or(&view_target);
             let ran = post.run(
                 &self.device,
                 &self.queue,
                 &mut encoder,
                 color,
                 depth,
-                if upscale { color } else { &view_target },
+                if upscale { color } else { pack_target },
                 frame,
                 &frame.pack,
                 display,
@@ -433,9 +449,10 @@ impl Renderer {
             self.pack_post = Some((dimension, Some(post)));
             if upscale {
                 self.world_post
-                    .finish_pack(&mut encoder, &view_target, self.own_timing.as_mut());
+                    .finish_pack(&mut encoder, pack_target, self.own_timing.as_mut());
             }
             ran?;
+            drew_pack = true;
         } else if let Some((color, depth)) = &scaled
             && native_post
             && let Some(native) = &mut self.native
@@ -443,16 +460,20 @@ impl Renderer {
         {
             let size = self.world_post.size().unwrap_or([1, 1]);
             let history_reset = native.frame.take_history_reset();
+            let native_target = fg_pack_world.as_ref().unwrap_or(&view_target);
             post.run(
                 &self.device,
                 &mut encoder,
                 (color, depth, &native.frame.surface_view),
-                &view_target,
+                native_target,
                 size,
                 history_reset,
                 native.timing.as_mut(),
             );
-        } else if let (Some((_, generated)), Some((_, depth))) = (fg_frames, &scaled) {
+            drew_pack = true;
+        }
+
+        if let (Some((_, generated)), Some((_, depth))) = (fg_frames, &scaled) {
             let camera = frame_gen::Camera {
                 jittered,
                 view_proj,
@@ -473,13 +494,19 @@ impl Renderer {
                 real: false,
                 hand_drawn: !pack_draws_hand,
                 hand_view_proj,
-                // Frame generation runs where no pack's passes drew the world.
-                pack_tonemap: false,
+                pack_tonemap: pack_owns_tone_curve(drawn_pack_hdr),
             };
             let onto = (&view_target, &target_texture, generated);
-            fg_made =
-                self.draw_generated(&mut encoder, frame, &camera, &overlay, onto, lifts_world);
-        } else if scaled.is_some() {
+            fg_made = self.draw_generated(
+                &mut encoder,
+                frame,
+                &camera,
+                &overlay,
+                onto,
+                lifts_world,
+                drew_pack,
+            );
+        } else if !drew_pack && scaled.is_some() {
             self.world_post.finish(
                 &self.queue,
                 &mut encoder,

@@ -455,6 +455,7 @@ impl super::Renderer {
     /// pass into `generated`, so the two match in brightness, tone curve and HUD; then this
     /// frame's world takes the frame. Under `SUNRISE_FRAMEGEN_DEBUG` it is the made frame's
     /// world again, so screenshots, drawn from HDR's targets, show the made frame too.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_generated(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -463,13 +464,16 @@ impl super::Renderer {
         overlay: &super::Overlay,
         (view_target, target, generated): (&wgpu::TextureView, &wgpu::Texture, &wgpu::Texture),
         lifts_world: bool,
+        world_ready: bool,
     ) -> bool {
         let format = self.output.frame.format;
         let world = self
             .frame_gen
             .world(&self.device, &self.world_post, &self.config, format);
-        let timing = self.own_timing.as_mut();
-        self.world_post.finish(&self.queue, encoder, &world, timing);
+        if !world_ready {
+            let timing = self.own_timing.as_mut();
+            self.world_post.finish(&self.queue, encoder, &world, timing);
+        }
         let peak = self
             .hdr
             .as_ref()

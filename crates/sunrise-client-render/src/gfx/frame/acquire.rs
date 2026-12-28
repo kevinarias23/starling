@@ -45,9 +45,10 @@ impl Renderer {
         }
         laps.lap("r_prepare");
         // Frame generation: its present thread acquires and presents, this frame draws
-        // into frames of its own. Not over menus that blur the frame, a shader pack's own post
-        // passes, HDR output without the HUD's layer (or the 16-bit frame HDR was started
-        // with) or the title screen.
+        // into frames of its own. Not over menus that blur the frame, HDR output without
+        // the HUD's layer (or HDR output under a shader pack's own post passes) or the
+        // title screen. On SDR output, Iris (`pack_post`) and native (`native.post`)
+        // shader packs render into the frame-generation world target before interpolation.
         let fg = self.frame_gen.on
             && !(self.frame_gen.paused || self.frame_gen.refused)
             && (self.hdr.as_ref()).map_or(
@@ -56,8 +57,9 @@ impl Renderer {
             )
             && !frame.title
             && frame.menu_blur.is_none()
-            && self.pack_post.as_ref().is_none_or(|p| p.1.is_none())
-            && self.native.as_ref().is_none_or(|n| n.post.is_none())
+            && (self.hdr.is_none()
+                || (self.pack_post.as_ref().is_none_or(|p| p.1.is_none())
+                    && self.native.as_ref().is_none_or(|n| n.post.is_none())))
             && (self.surface.is_none()
                 || self.config.usage.contains(wgpu::TextureUsages::COPY_DST));
         if !fg {
